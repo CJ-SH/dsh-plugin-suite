@@ -49,18 +49,20 @@ The host half owns one exact route, `ROUTE_PATH = '/plugin-suite/status'`, regis
 `webServer`. It is a pure read: nothing there writes configuration and nothing there decides
 policy.
 
-Every answer asks the trust fence first — the same shape the sibling plugins use:
+The route is registered with `auth: 'required'`. The framework authenticates the request and
+checks its source before the handler is entered, so an unauthenticated or untrusted request never
+reaches plugin code:
 
 | Situation | Answer |
 |---|---|
-| `connection.requestRejection(req)` returns a number | that status (`401`/`403`), `cache-control: no-store` |
-| the `connection` seam is missing, or `requestRejection` is not a function, or it throws | `503` |
-| any non-`GET` method | `405` with `allow: GET` |
-| an allowed `GET` | `200`, `content-type: application/json; charset=utf-8`, `cache-control: no-store` |
+| `auth: 'required'` rejects the request before the handler | `401`/`403`/`503` from the framework |
+| `peer?.principal?.kind !== 'owner'` (non-owner peer, or no peer/principal) | `403`, `{ code: 'forbidden', message: 'owner access required' }`, `cache-control: no-store` |
+| any non-`GET` method (owner peer only) | `405` with `allow: GET` |
+| an owner `GET` | `200`, `content-type: application/json; charset=utf-8`, `cache-control: no-store` |
 
-The fence is asked before the method and before anything is served: an unauthenticated status route
-would leak which providers exist and how they are configured. Answering `503` rather than serving
-is deliberate when the seam is absent.
+The owner check is the first business judgement inside the handler, before the method and before
+anything is served: an unauthenticated status route would leak which providers exist and how they
+are configured.
 
 The body is `{ ok: true, value: { … } }`:
 
@@ -78,9 +80,11 @@ The body is `{ ok: true, value: { … } }`:
   probe, which is a different fact from "unusable". A probe that **throws** is reported as that
   provider being unusable (`false`), never propagated into the hub's answer; an absent seam or a
   non-`Map` registry reports `[]`.
-- `presets` reads `agentPresets.list()`. `known: false` is the honest answer when this composition
-  mounts no readable registry at all — deliberately distinct from "the registry is fine and simply
-  does not list `ptc-bash`" (`known: true` with the id absent).
+- `presets` reads `agentPresets.list()`; the call is awaited, so both the synchronous and the
+  Promise-returning registry implementations (dsh 0.3 returns a Promise) are read correctly.
+  `presetStatus` and `buildStatus` are therefore `async`. `known: false` is the honest answer when
+  this composition mounts no readable registry at all — deliberately distinct from "the registry
+  is fine and simply does not list `ptc-bash`" (`known: true` with the id absent).
 - `ptcBashPreset` is `presets.known && presets.ids.includes('ptc-bash')`.
 
 ### Why the page no longer shows the status board
@@ -106,10 +110,11 @@ what makes it failure-free; hang the board back on the route when there is a rea
   activate`**; after any install, verify the profile's `dsh.profile.bundles`. The plugin manager
   (GUI, or `install_bundle`) returns `application` and `warnings` for the operation itself — read
   those.
-- **`dsh: plugin tree failed to load` on the row** means the range in `peerDependencies`
-  (`@deepseek-ai/dsh: ^0.2.0-rc.1`) does not match the running dsh. That gate is intentional: dsh
-  0.2 denies a row whose gated peer range the runtime does not satisfy, rather than mounting a
-  plugin whose seats have moved.
+- **`dsh: plugin tree failed to load` on the row** means the declared dsh line does not match the
+  running dsh. dsh 0.3 checks `engines.dsh` first (`^0.3.0-rc.2`) and falls back to the
+  `peerDependencies` range (`@deepseek-ai/dsh: ^0.3.0-rc.2`) when `engines.dsh` is absent. That
+  gate is intentional: the runtime denies a row whose gated range it does not satisfy, rather than
+  mounting a plugin whose seats or seams have moved.
 - **dsh 0.2 moved where a plugin's configuration lives, and every failure in that migration was
   silent**: a row whose `apply()` throws is only a boot-log warning, a renamed seat simply never
   renders, and a preset that stopped being discovered stays on disk looking correct. `npm test`
@@ -124,9 +129,9 @@ what makes it failure-free; hang the board back on the route when there is a rea
 
 | File | Role |
 |---|---|
-| `lib/index.js` | Host half. `inject = ['connection', 'webServer']`; `web` and `agentPresets` are deliberately **soft** dependencies read with `ctx.inject` (`providerStatus`, `presetStatus`, `buildStatus`); owns `ROUTE_PATH` and the fence (`refusalOf`). A hub that refused to load without them could never report the one thing it is for — that a capability is missing. `apply` may not throw: a duplicate route path or a failing injection degrades (logged, no status board) instead of taking the plugin tree entry down with it. |
+| `lib/index.js` | Host half. `inject = ['webServer']`; `web` and `agentPresets` are deliberately **soft** dependencies read with `ctx.inject` (`providerStatus`, async `presetStatus`, async `buildStatus` awaiting `agentPresets.list()`); owns `ROUTE_PATH` and registers it with `auth: 'required'` and a `(req, res, peer)` handler whose first check is owner access (`peer?.principal?.kind !== 'owner'` → `403`). A hub that refused to load without the soft dependencies could never report the one thing it is for — that a capability is missing. `apply` may not throw: a duplicate route path or a failing injection degrades (logged, no status board) instead of taking the plugin tree entry down with it. |
 | `lib/client.js` | Browser half. Shipped in the module-loader bundle form (`window.__ModuleLoader__.load`), `react` is the only module requested; client services are `slots` and `locale`. Registers the locale namespace `my-plugins` (zh + en dictionaries, hand-kept fallback by `navigator.language`), then the `settings.section` seat inside `slots.inject`. |
-| `cordis.patch.yml` | The bundle patch: exactly one new loader row (`id: plugin-suite`, `name: 'dsh-plugin-suite'`). No shipped row is touched, and `connection`'s `inject` is not widened — the host half registers its own route and asks for the fence per request, so nothing here can be silently taken away by a patch collision. |
+| `cordis.patch.yml` | The bundle patch: exactly one new loader row (`id: plugin-suite`, `name: 'dsh-plugin-suite'`). No shipped row is touched and no shipped row's `inject` is widened — the host half registers its own route with `auth: 'required'` on `webServer` and does the owner check in the handler, so nothing here can be silently taken away by a patch collision. |
 | `icon.svg`, `locale/en.json`, `locale/zh.json` | Display metadata the shell reads without activating the plugin. |
 | `test/host.test.mjs`, `test/client.test.mjs` | The two self-checks; see below. |
 
@@ -151,14 +156,16 @@ which is `node test/host.test.mjs && node test/client.test.mjs`. Both files prin
 `host: N/M assertions passed` / `client: N/M assertions passed` and set a non-zero exit code on
 failure. Run them from a checkout: `files` ships only the runtime artifacts, not `test/`.
 
-- `test/host.test.mjs` drives `providerStatus`/`presetStatus`/`buildStatus` against hostile and
-  absent inputs (an absent seam, a non-`Map` registry, a provider whose `available()` throws, a
-  provider with no probe, a registry that throws, a non-array listing, blank ids), runs `apply`
-  against a hand-built cordis context stub so the **no-throw** contract is measured rather than
-  assumed, drives the route through its real contract (fence → method → answer: `200` / `405` +
-  `allow` / `403` / `503`), and pins the packaging facts (bundle id = package name, patch path,
-  `./client` export, the peer pin, the display metadata, and that the patch inserts exactly the
-  plugin row and widens no shipped row).
+- `test/host.test.mjs` drives `providerStatus`/async `presetStatus`/async `buildStatus` against
+  hostile and absent inputs (an absent seam, a non-`Map` registry, a provider whose `available()`
+  throws, a provider with no probe, a synchronously throwing registry, an async rejection, a
+  non-array listing, blank ids, synchronous and Promise listings), runs `apply` against a
+  hand-built cordis context stub so the **no-throw** contract is measured rather than assumed,
+  drives the route through its real contract (`auth: 'required'` → owner check → method → answer:
+  `200` / `403` for non-owner or missing peer / `405` + `allow` for non-GET), and pins the
+  packaging facts (bundle id = package name, version, `engines.dsh`, peer pin, patch path,
+  `./client` export, the display metadata, and that the patch inserts exactly the plugin row and
+  widens no shipped row).
 - `test/client.test.mjs` loads the bundle through a stubbed module loader and runs `apply` against
   a slot registry that models the real **declaration-lifetime** contract of `slots.inject` — the
   callback runs only while the slot declaration is live. A stub that invokes the inject callback

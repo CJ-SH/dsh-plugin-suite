@@ -41,7 +41,7 @@ dsh plugin --profile web remove dsh-plugin-suite
 
 ## Technical notes
 
-- Requires dsh `^0.2.0-rc.1` (`peerDependencies`) and Node `^22.19.0 || >=24.0.0`.
+- Requires dsh `^0.3.0-rc.2` (`engines.dsh` and `peerDependencies`) and Node `^22.19.0 || >=24.0.0`.
 - UI copy switches between Chinese and English with dsh's language (locale namespace `my-plugins`).
 - The page shows no status board; the read-only status route `GET /plugin-suite/status` still exists for other plugins to read.
 - Uninstalling restores each plugin's independent Settings page; this hub stores no configuration.

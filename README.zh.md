@@ -41,7 +41,7 @@ dsh plugin --profile web remove dsh-plugin-suite
 
 ## 技术说明
 
-- 需要 dsh `^0.2.0-rc.1`（`peerDependencies`）与 Node `^22.19.0 || >=24.0.0`。
+- 需要 dsh `^0.3.0-rc.2`（`engines.dsh` 与 `peerDependencies`）与 Node `^22.19.0 || >=24.0.0`。
 - 界面文案随 dsh 语言中英切换（locale 命名空间 `my-plugins`）。
 - 页面不显示状态板；只读状态路由 `GET /plugin-suite/status` 仍在，供其他插件读取。
 - 卸载后各插件恢复独立设置页；本 hub 不保存任何配置。

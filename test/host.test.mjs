@@ -1,7 +1,7 @@
 /**
  * Host-half self-check. Dependency-free: the two readers are asserted against hostile and absent
  * inputs, and `apply` runs against a hand-built cordis context stub so the no-throw contract and
- * the trust fence are measured rather than assumed.
+ * the owner fence are measured rather than assumed.
  */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -40,20 +40,23 @@ check('providers: a provider with no probe says so with null, not false',
 
 // ── preset status ───────────────────────────────────────────────────────────────────────
 
-check('presets: an absent registry is "unknown", which is not "empty"', m.presetStatus(undefined), { known: false, ids: [] })
-check('presets: a throwing registry is "unknown"', m.presetStatus({ list: () => { throw new Error('x') } }), { known: false, ids: [] })
-check('presets: a non-array answer is "unknown"', m.presetStatus({ list: () => 'nope' }), { known: false, ids: [] })
+check('presets: an absent registry is "unknown", which is not "empty"', await m.presetStatus(undefined), { known: false, ids: [] })
+check('presets: a throwing registry is "unknown"', await m.presetStatus({ list: () => { throw new Error('x') } }), { known: false, ids: [] })
+check('presets: an async rejection is "unknown"', await m.presetStatus({ list: async () => { throw new Error('x') } }), { known: false, ids: [] })
+check('presets: a non-array answer is "unknown"', await m.presetStatus({ list: () => 'nope' }), { known: false, ids: [] })
 check('presets: string entries are accepted',
-  m.presetStatus({ list: () => ['ptc', 'standard'] }), { known: true, ids: ['ptc', 'standard'] })
+  await m.presetStatus({ list: () => ['ptc', 'standard'] }), { known: true, ids: ['ptc', 'standard'] })
+check('presets: a Promise answer is awaited',
+  await m.presetStatus({ list: async () => ['ptc', 'standard'] }), { known: true, ids: ['ptc', 'standard'] })
 check('presets: object entries are read by id and sorted',
-  m.presetStatus({ list: () => [{ id: 'ptc-bash' }, { id: 'minimal' }, { id: 'ptc' }] }),
+  await m.presetStatus({ list: () => [{ id: 'ptc-bash' }, { id: 'minimal' }, { id: 'ptc' }] }),
   { known: true, ids: ['minimal', 'ptc', 'ptc-bash'] })
 check('presets: blank ids are dropped',
-  m.presetStatus({ list: () => ['ptc', '', { id: 7 }] }), { known: true, ids: ['ptc'] })
+  await m.presetStatus({ list: () => ['ptc', '', { id: 7 }] }), { known: true, ids: ['ptc'] })
 
 // ── the assembled board ─────────────────────────────────────────────────────────────────
 
-const board = m.buildStatus({
+const board = await m.buildStatus({
   web: { searchProviders: new Map([['searxng', usable]]), fetchProviders: new Map([['jina', usable]]) },
   agentPresets: { list: () => [{ id: 'ptc' }] },
 })
@@ -61,17 +64,19 @@ check('board: search and fetch are reported', [board.search, board.fetch],
   [[{ id: 'searxng', available: true }], [{ id: 'jina', available: true }]])
 check('board: a missing ptc-bash preset is visible', [board.presets.known, board.ptcBashPreset], [true, false])
 check('board: a declared ptc-bash preset is reported',
-  m.buildStatus({ agentPresets: { list: () => [{ id: 'ptc-bash' }] } }).ptcBashPreset, true)
+  (await m.buildStatus({ agentPresets: { list: () => [{ id: 'ptc-bash' }] } })).ptcBashPreset, true)
+check('board: an async preset registry is awaited',
+  (await m.buildStatus({ agentPresets: { list: async () => [{ id: 'ptc-bash' }] } })).ptcBashPreset, true)
 // The distinction the page renders differently: no registry at all must not read as
 // "the registry is fine and simply does not list ptc-bash".
+const emptyBoard = await m.buildStatus({})
 check('board: an unreadable registry never claims the preset is missing',
-  [m.buildStatus({}).presets.known, m.buildStatus({}).ptcBashPreset], [false, false])
+  [emptyBoard.presets.known, emptyBoard.ptcBashPreset], [false, false])
 
 // ── apply must not throw, and must fence ────────────────────────────────────────────────
 
 function fakeContext() {
   const registered = { routes: [], injections: [] }
-  const state = { connection: { requestRejection: () => undefined } }
   const ctx = {
     effect: (fn) => {
       const disposer = fn()
@@ -82,10 +87,9 @@ function fakeContext() {
       callback({
         effect: ctx.effect,
         web: { searchProviders: new Map([['searxng', usable]]), fetchProviders: new Map() },
-        agentPresets: { list: () => [{ id: 'ptc' }] },
+        agentPresets: { list: async () => [{ id: 'ptc' }] },
       })
     },
-    get: (name) => (name === 'connection' ? state.connection : undefined),
     webServer: {
       register: (route) => {
         registered.routes.push(route)
@@ -93,7 +97,7 @@ function fakeContext() {
       },
     },
   }
-  return { ctx, state, registered }
+  return { ctx, registered }
 }
 
 const applied = fakeContext()
@@ -107,30 +111,41 @@ check('apply: does not throw on a well-formed context', applyError, null)
 check('apply: takes the two status sources as soft injections', applied.registered.injections, ['web', 'agentPresets'])
 check('apply: owns exactly one exact route',
   applied.registered.routes.map((route) => `${route.kind} ${route.path}`), ['exact /plugin-suite/status'])
+check('apply: the route requires framework authentication', applied.registered.routes[0].auth, 'required')
+check('module: inject declares only webServer', m.inject, ['webServer'])
 
-// The handler closes over the row's own context, so the fence is driven through the fake context.
-function invoke({ method = 'GET', rejection = undefined, noSeam = false } = {}) {
+// The framework authenticates the request before calling the handler and passes the admitted
+// peer as the third argument; the owner fence is driven through that value.
+const owner = { principal: { kind: 'owner' } }
+async function invoke({ method = 'GET', peer = owner, omitPeer = false } = {}) {
   const answer = { status: undefined, headers: undefined, body: undefined }
-  applied.state.connection = noSeam ? undefined : { requestRejection: () => rejection }
-  applied.registered.routes[0].handler({ method }, {
+  const res = {
     writeHead: (status, headers) => { answer.status = status; answer.headers = headers },
     end: (body) => { answer.body = body },
-  })
+  }
+  const args = omitPeer ? [{ method }, res] : [{ method }, res, peer]
+  await applied.registered.routes[0].handler(...args)
   return answer
 }
 
-const ok = invoke()
-check('route: an allowed GET answers 200', ok.status, 200)
+const ok = await invoke()
+check('route: an owner GET answers 200', ok.status, 200)
 check('route: the answer is JSON', ok.headers['content-type'], 'application/json; charset=utf-8')
 check('route: the answer is never cached', ok.headers['cache-control'], 'no-store')
 check('route: the answer carries the status board', JSON.parse(ok.body).value.search, [{ id: 'searxng', available: true }])
-check('route: a non-GET is refused with Allow', (() => {
-  const refused = invoke({ method: 'POST' })
+check('route: the awaited preset registry is reflected in the board',
+  JSON.parse(ok.body).value.presets, { known: true, ids: ['ptc'] })
+check('route: a non-GET is refused with Allow', await (async () => {
+  const refused = await invoke({ method: 'POST' })
   return [refused.status, refused.headers.allow]
 })(), [405, 'GET'])
-check('route: the fence is asked before anything is served', invoke({ rejection: 403 }).status, 403)
-// An unauthenticated status route would leak which providers exist; refuse rather than serve.
-check('route: a composition without the fence seam answers 503', invoke({ noSeam: true }).status, 503)
+check('route: a non-owner peer is refused with 403',
+  (await invoke({ peer: { principal: { kind: 'guest' } } })).status, 403)
+check('route: a missing peer is refused with 403', (await invoke({ omitPeer: true })).status, 403)
+check('route: a peer without a principal is refused with 403', (await invoke({ peer: {} })).status, 403)
+const refusedOwner = await invoke({ peer: { principal: { kind: 'guest' } } })
+check('route: a refusal leaks no status board', String(refusedOwner.body).includes('searxng'), false)
+check('route: a refusal is never cached', refusedOwner.headers['cache-control'], 'no-store')
 
 // A route that cannot register must degrade, not throw.
 const realConsoleError = console.error
@@ -153,9 +168,11 @@ const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8
 check('manifest: the bundle id is the package name', manifest.name, 'dsh-plugin-suite')
 check('manifest: the loader patch is declared', manifest.dsh.bundle.patch, './cordis.patch.yml')
 check('manifest: the browser half is exported', manifest.exports['./client'], './lib/client.js')
-// dsh 0.2 denies a row whose gated peer range the runtime does not satisfy, so this field is the
-// compatibility gate rather than decoration.
-check('manifest: the runtime peer is pinned to the 0.2 line', manifest.peerDependencies['@deepseek-ai/dsh'], '^0.2.0-rc.1')
+check('manifest: the version tracks the 0.3 line', manifest.version, '0.3.0')
+// dsh 0.3 gates a plugin row on engines.dsh first, falling back to the peer range; both name
+// the runtime line this package is built against.
+check('manifest: the dsh engine is pinned to the 0.3 release candidate', manifest.engines.dsh, '^0.3.0-rc.2')
+check('manifest: the runtime peer is pinned to the 0.3 release candidate', manifest.peerDependencies['@deepseek-ai/dsh'], '^0.3.0-rc.2')
 check('manifest: display metadata ships with the plugin',
   [manifest.icon, manifest.exports['./locale/*.json'], manifest.files.includes('locale')],
   ['./icon.svg', './locale/*.json', true])

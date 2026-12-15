@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-suite",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "One Settings page that gathers this workspace's self-made plugins: their configuration panels and a read-only status board.",
   "type": "module",
   "main": "lib/index.js",
@@ -22,7 +22,8 @@
   ],
   "icon": "./icon.svg",
   "engines": {
-    "node": "^22.19.0 || >=24.0.0"
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": "^0.3.0-rc.2"
   },
   "license": "MIT",
   "author": "HenTaiCJN",
@@ -56,6 +57,6 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh": "^0.2.0-rc.1"
+    "@deepseek-ai/dsh": "^0.3.0-rc.2"
   }
 }

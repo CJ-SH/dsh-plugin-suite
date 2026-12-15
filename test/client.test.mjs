@@ -158,7 +158,7 @@ check('page: it asks for no service that could fail',
 // ── packaging contract ──────────────────────────────────────────────────────────────────
 
 check('manifest: the browser half is exported', manifest.exports['./client'], './lib/client.js')
-check('manifest: the runtime peer is pinned to the 0.2 line', manifest.peerDependencies['@deepseek-ai/dsh'], '^0.2.0-rc.1')
+check('manifest: the runtime peer is pinned to the 0.3 release candidate', manifest.peerDependencies['@deepseek-ai/dsh'], '^0.3.0-rc.2')
 
 const failed = results.filter((entry) => !entry.ok)
 for (const entry of failed) {
